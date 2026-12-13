@@ -6,7 +6,7 @@
   "description": "Provara — React application converted 1:1 from the original Provara codebase",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -b && vite build",
+    "build": "tsc -b && vite build && node scripts/inlineRouteStyles.mjs",
     "preview": "vite preview",
     "typecheck": "tsc -b --noEmit"
   },

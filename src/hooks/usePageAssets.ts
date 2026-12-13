@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { ProvaraPageData } from '../routes/pageRegistry';
+import type { PageStylesheet, ProvaraPageData } from '../routes/pageRegistry';
 import { getBundledStylesheetUrl } from '../styles/theme';
 
 const LINK_ATTR = 'data-provara-css';
@@ -59,97 +59,107 @@ export function usePageAssets(page: ProvaraPageData | null): boolean {
     //    Stylesheets whose CSS is bundled by Vite are loaded from the emitted
     //    asset URL instead of the legacy WordPress path, so the app no longer
     //    depends on /wp-content/themes/** or /wp-includes/** at runtime.
-    const desiredEntries: Array<[string, { id: string; href: string; media: string }]> = [];
-    const desiredMap = new Map<string, { id: string; href: string; media: string }>();
+    //
+    //    On a cold load these links were already added to <head> while the HTML
+    //    was parsing (see scripts/inlineRouteStyles.mjs), so the browser starts
+    //    downloading them before the JS bundle runs and this effect finds them
+    //    already present. On SPA navigation they are added here instead.
+    const desired: Array<{ key: string; sheet: PageStylesheet; href: string }> = [];
+    const desiredKeys = new Set<string>();
     for (const s of page.stylesheets) {
-      const key = `${s.href}|${s.media}`;
-      if (!desiredMap.has(key)) {
-        desiredMap.set(key, s);
-        desiredEntries.push([key, s]);
-      }
+      const href = getBundledStylesheetUrl(s.href) ?? s.href;
+      const key = `${href}|${s.media}`;
+      if (desiredKeys.has(key)) continue;
+      desiredKeys.add(key);
+      desired.push({ key, sheet: s, href });
     }
 
-    const existingLinks = Array.from(
-      document.head.querySelectorAll<HTMLLinkElement>(`link[${LINK_ATTR}]`)
-    );
     const existingByKey = new Map<string, HTMLLinkElement>();
-    for (const el of existingLinks) {
-      const key = el.getAttribute(LINK_ATTR) || '';
-      existingByKey.set(key, el);
+    for (const el of Array.from(
+      document.head.querySelectorAll<HTMLLinkElement>(`link[${LINK_ATTR}]`)
+    )) {
+      existingByKey.set(el.getAttribute(LINK_ATTR) || '', el);
     }
 
     // Insert newly-added links right before the next already-mounted link in desired order
     // so per-page CSS keeps its exact Elementor cascade position without moving existing links!
-    const addedLinks: HTMLLinkElement[] = [];
-    for (let i = 0; i < desiredEntries.length; i += 1) {
-      const [key, sheet] = desiredEntries[i];
-      if (!existingByKey.has(key)) {
-        const link = document.createElement('link');
-        link.rel = 'stylesheet';
-        link.type = 'text/css';
-        link.href = getBundledStylesheetUrl(sheet.href) ?? sheet.href;
-        link.media = sheet.media || 'all';
-        if (sheet.id) link.id = sheet.id;
-        link.setAttribute(LINK_ATTR, key);
+    for (let i = 0; i < desired.length; i += 1) {
+      const { key, sheet, href } = desired[i];
+      if (existingByKey.has(key)) continue;
 
-        let anchor: HTMLLinkElement | null = null;
-        for (let j = i + 1; j < desiredEntries.length; j += 1) {
-          const nextExisting = existingByKey.get(desiredEntries[j][0]);
-          if (nextExisting && nextExisting.parentNode === document.head) {
-            anchor = nextExisting;
-            break;
-          }
+      const link = document.createElement('link');
+      link.rel = 'stylesheet';
+      link.type = 'text/css';
+      link.href = href;
+      link.media = sheet.media || 'all';
+      if (sheet.id) link.id = sheet.id;
+      link.setAttribute(LINK_ATTR, key);
+
+      let anchor: HTMLLinkElement | null = null;
+      for (let j = i + 1; j < desired.length; j += 1) {
+        const nextExisting = existingByKey.get(desired[j].key);
+        if (nextExisting && nextExisting.parentNode === document.head) {
+          anchor = nextExisting;
+          break;
         }
-        if (anchor) {
-          document.head.insertBefore(link, anchor);
-        } else {
-          document.head.appendChild(link);
-        }
-        existingByKey.set(key, link);
-        addedLinks.push(link);
       }
+      if (anchor) {
+        document.head.insertBefore(link, anchor);
+      } else {
+        document.head.appendChild(link);
+      }
+      existingByKey.set(key, link);
     }
 
     const finish = () => {
       if (cancelled) return;
       for (const [key, el] of existingByKey.entries()) {
-        if (!desiredMap.has(key)) {
+        if (!desiredKeys.has(key)) {
           el.remove();
         }
       }
       setReadySlug(page.slug);
     };
 
-    if (addedLinks.length === 0) {
+    // Gate the reveal on the stylesheets actually loading rather than a timer.
+    // Only the ones still in flight are awaited; anything already parsed (the
+    // common cold-load case) resolves immediately.
+    const pending: HTMLLinkElement[] = [];
+    for (const { key } of desired) {
+      const el = existingByKey.get(key);
+      if (el && !el.sheet) pending.push(el);
+    }
+
+    if (pending.length === 0) {
       finish();
-    } else {
-      let remaining = addedLinks.length;
-      let done = false;
-      const doneOnce = () => {
-        if (done) return;
-        done = true;
-        finish();
-      };
-      const fallbackTimer = window.setTimeout(doneOnce, 450);
-      for (const link of addedLinks) {
-        const onSettled = () => {
-          remaining -= 1;
-          if (remaining <= 0) {
-            window.clearTimeout(fallbackTimer);
-            doneOnce();
-          }
-        };
-        link.addEventListener('load', onSettled, { once: true });
-        link.addEventListener('error', onSettled, { once: true });
-      }
       return () => {
         cancelled = true;
-        window.clearTimeout(fallbackTimer);
       };
+    }
+
+    let remaining = pending.length;
+    let done = false;
+    const doneOnce = () => {
+      if (done) return;
+      done = true;
+      finish();
+    };
+    const fallbackTimer = window.setTimeout(doneOnce, 2500);
+    for (const el of pending) {
+      const onSettled = () => {
+        remaining -= 1;
+        if (remaining <= 0) {
+          window.clearTimeout(fallbackTimer);
+          doneOnce();
+        }
+      };
+      el.addEventListener('load', onSettled, { once: true });
+      el.addEventListener('error', onSettled, { once: true });
     }
 
     return () => {
       cancelled = true;
+      window.clearTimeout(fallbackTimer);
     };
   }, [page]);
 
