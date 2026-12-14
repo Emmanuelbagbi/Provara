@@ -1,6 +1,12 @@
 User-agent: *
 Allow: /
-Disallow: /wp-admin/
-Disallow: /cdn-cgi/
-
+Disallow: /wp-content/cache/
+Disallow: /feed/
+Disallow: /comments/feed/
+User-agent: GPTBot
+Allow: /
+User-agent: PerplexityBot
+Allow: /
+User-agent: ClaudeBot
+Allow: /
 Sitemap: https://caregong.com/sitemap.xml

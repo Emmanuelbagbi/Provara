@@ -40,6 +40,36 @@ export function usePageAssets(page: ProvaraPageData | null): boolean {
       kw.setAttribute('content', page.keywords);
     }
 
+    // 1b. Per-route canonical + social metadata, so each route advertises its
+    //     own URL and title instead of always falling back to the homepage.
+    const canonicalUrl = `https://caregong.com${page.route}`;
+
+    const setMeta = (attr: 'name' | 'property', key: string, content: string) => {
+      let el = document.head.querySelector<HTMLMetaElement>(`meta[${attr}="${key}"]`);
+      if (!el) {
+        el = document.createElement('meta');
+        el.setAttribute(attr, key);
+        document.head.appendChild(el);
+      }
+      el.setAttribute('content', content);
+    };
+
+    let canonical = document.head.querySelector<HTMLLinkElement>('link[rel="canonical"]');
+    if (!canonical) {
+      canonical = document.createElement('link');
+      canonical.setAttribute('rel', 'canonical');
+      document.head.appendChild(canonical);
+    }
+    canonical.setAttribute('href', canonicalUrl);
+
+    setMeta('property', 'og:title', page.title);
+    setMeta('property', 'og:url', canonicalUrl);
+    setMeta('name', 'twitter:title', page.title);
+    if (page.description) {
+      setMeta('property', 'og:description', page.description);
+      setMeta('name', 'twitter:description', page.description);
+    }
+
     // 2. Exact body classes (Elementor selectors like .elementor-page-20 depend on these)
     document.body.className = page.bodyClass;
 
